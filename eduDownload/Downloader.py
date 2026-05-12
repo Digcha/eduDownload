@@ -102,6 +102,9 @@ class Downloader:
     ) -> DownloadResult:
         """Stream a single resolved file into the target course/section folder."""
 
+        if resource.text_content is not None:
+            return self._write_text_resource(course, resource, progress=progress, task_id=task_id)
+
         try:
             async with self.session.client.stream("GET", resource.file_url) as response:
                 if response.status_code >= 400:
@@ -138,7 +141,37 @@ class Downloader:
                     bytes_downloaded=bytes_downloaded,
                 )
         except httpx.HTTPError as exc:
-            raise DownloadFailedError(redact_sensitive(str(exc))) from exc
+            message = redact_sensitive(str(exc)) or exc.__class__.__name__
+            raise DownloadFailedError(message) from exc
+
+    def _write_text_resource(
+        self,
+        course: Course,
+        resource: ResolvedResource,
+        *,
+        progress: Progress | None = None,
+        task_id: int | None = None,
+    ) -> DownloadResult:
+        content = resource.text_content or ""
+        encoded = content.encode("utf-8")
+        if progress is not None and task_id is not None:
+            progress.update(task_id, total=len(encoded))
+
+        target_path = self._target_path_for_text(course, resource)
+        target_path.parent.mkdir(parents=True, exist_ok=True)
+        target_path = unique_path(target_path)
+        target_path.write_text(content, encoding="utf-8")
+
+        if progress is not None and task_id is not None:
+            progress.update(task_id, advance=len(encoded))
+
+        LOGGER.info("Saved text '%s' to '%s'", resource.title, target_path)
+        return DownloadResult(
+            resource=resource,
+            success=True,
+            path=target_path,
+            bytes_downloaded=len(encoded),
+        )
 
     def _target_path(
         self,
@@ -149,6 +182,14 @@ class Downloader:
         course_dir = sanitize_path_part(course.title, fallback=f"Course_{course.course_id}")
         section_dir = sanitize_path_part(resource.section_name or SECTION_UNKNOWN, fallback=SECTION_UNKNOWN)
         filename = self._filename_for_resource(resource, response)
+        return self.root_dir / course_dir / section_dir / filename
+
+    def _target_path_for_text(self, course: Course, resource: ResolvedResource) -> Path:
+        course_dir = sanitize_path_part(course.title, fallback=f"Course_{course.course_id}")
+        section_dir = sanitize_path_part(resource.section_name or SECTION_UNKNOWN, fallback=SECTION_UNKNOWN)
+        filename = sanitize_filename(resource.suggested_filename or f"{resource.title}.txt", fallback="Angaben.txt")
+        if not filename.lower().endswith(".txt"):
+            filename = f"{filename}.txt"
         return self.root_dir / course_dir / section_dir / filename
 
     @staticmethod

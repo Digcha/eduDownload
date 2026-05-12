@@ -25,7 +25,7 @@ python -m eduDownload --all --dry-run
 3. Kurse werden geladen
 4. Kursnummer auswählen oder mit `--all` alle sichtbaren Kurse verarbeiten
 5. Tool analysiert Kurs
-6. Dateien werden heruntergeladen
+6. Dateien sowie Aufgabenangaben/Textseiten werden heruntergeladen
 7. Zusammenfassung ansehen
 
 ## Beispiel
@@ -63,6 +63,16 @@ Standard:
 
 ```text
 Eduvidual_Downloads/
+```
+
+Aufgabenstellungen und andere sichtbare Lehrertexte werden als Textdateien im passenden Abschnitt gespeichert, zum Beispiel:
+
+```text
+Eduvidual_Downloads/
+└── Kursname/
+    └── Abschnitt/
+        ├── Aufgabe_Angaben.txt
+        └── Angabe.pdf
 ```
 
 Beispiel:

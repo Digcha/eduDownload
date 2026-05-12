@@ -12,6 +12,7 @@
 - Moodle-Aktivitäten erkennen
 - echte Download-URLs auflösen
 - Dateien herunterladen
+- Aufgabenangaben, Textseiten und sichtbare Lehrertexte als `.txt` sichern
 - Ordnerstruktur nach Kurs und Abschnitt erstellen
 - Logs für erfolgreiche und fehlgeschlagene Downloads schreiben
 

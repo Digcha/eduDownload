@@ -61,7 +61,7 @@ class Resource:
 
 @dataclass(frozen=True)
 class ResolvedResource:
-    """A downloadable file URL resolved from a Moodle resource/activity."""
+    """A downloadable file URL or generated text note resolved from an activity."""
 
     title: str
     file_url: str
@@ -69,6 +69,7 @@ class ResolvedResource:
     source_url: str
     content_type: str | None = None
     suggested_filename: str | None = None
+    text_content: str | None = None
 
 
 class ResourceResolver:
@@ -141,7 +142,14 @@ class ResourceResolver:
                 continue
 
             for item in items:
-                key = (canonical_url(item.file_url, self.session.base_url), item.section_name)
+                if item.text_content is not None:
+                    key = (
+                        canonical_url(item.source_url, self.session.base_url),
+                        item.section_name,
+                        item.suggested_filename or item.title,
+                    )
+                else:
+                    key = (canonical_url(item.file_url, self.session.base_url), item.section_name)
                 if key not in seen:
                     seen.add(key)
                     resolved.append(item)
@@ -186,6 +194,15 @@ class ResourceResolver:
 
             await response.aread()
             html = response.text
+
+        activity_text = ""
+        if resource.kind in {"assign", "page", "folder"}:
+            activity_text = extract_activity_text(
+                html,
+                page_url=final_url,
+                title=resource.title,
+                kind=resource.kind,
+            )
         file_links = extract_download_links(
             html,
             page_url=final_url,
@@ -193,10 +210,23 @@ class ResourceResolver:
             fallback_title=resource.title,
         )
 
-        if not file_links:
+        if not file_links and not activity_text:
             raise ResourceResolveError("No downloadable /pluginfile.php/ or known file link found.")
 
         resolved: list[ResolvedResource] = []
+        if activity_text:
+            resolved.append(
+                ResolvedResource(
+                    title=f"{resource.title} Angaben",
+                    file_url="",
+                    section_name=resource.section_name or SECTION_UNKNOWN,
+                    source_url=resource.url,
+                    content_type="text/plain; charset=utf-8",
+                    suggested_filename=f"{resource.title}_Angaben.txt",
+                    text_content=activity_text,
+                )
+            )
+
         for title, file_url in file_links:
             resolved.append(
                 ResolvedResource(
@@ -334,7 +364,8 @@ def extract_download_links(
     """Extract real downloadable URLs from a Moodle activity HTML page."""
 
     soup = BeautifulSoup(html, "lxml")
-    links: list[tuple[str, str]] = []
+    pluginfile_links: list[tuple[str, str]] = []
+    fallback_links: list[tuple[str, str]] = []
     seen: set[str] = set()
 
     tag_attributes = (
@@ -363,9 +394,87 @@ def extract_download_links(
 
             seen.add(absolute_url)
             title = _resource_title(tag, absolute_url, "file") or fallback_title
-            links.append((title, absolute_url))
+            if "/pluginfile.php/" in urlparse(absolute_url).path.lower():
+                pluginfile_links.append((title, absolute_url))
+            else:
+                fallback_links.append((title, absolute_url))
 
-    return links
+    return pluginfile_links or fallback_links
+
+
+ACTIVITY_TEXT_SELECTORS = (
+    "#intro",
+    ".activity-description",
+    ".activity-information",
+    ".assignintro",
+    ".mod_introbox",
+    ".submissionstatustable",
+    ".submissionsummarytable",
+    ".feedbacktable",
+    ".gradingtable",
+    ".generaltable",
+    ".feedback",
+    ".comment-area",
+    ".commentscontainer",
+    ".generalbox",
+    ".box.generalbox",
+    ".no-overflow",
+)
+
+NOISE_LINES = {
+    "als erledigt kennzeichnen",
+    "zum hauptinhalt",
+    "alles einklappen",
+    "alles aufklappen",
+    "einklappen",
+    "ausklappen",
+}
+
+
+def extract_activity_text(
+    html: str,
+    *,
+    page_url: str,
+    title: str,
+    kind: str,
+) -> str:
+    """Extract visible assignment/page descriptions and teacher text as plain text."""
+
+    soup = BeautifulSoup(html, "lxml")
+    for node in soup.select("script, style, noscript, nav, header, footer, .sr-only"):
+        node.decompose()
+
+    blocks: list[str] = []
+    seen: set[str] = set()
+
+    for selector in ACTIVITY_TEXT_SELECTORS:
+        for node in soup.select(selector):
+            if not isinstance(node, Tag):
+                continue
+            text = _node_to_plain_text(node)
+            normalized = _normalize_block(text)
+            if normalized and normalized not in seen:
+                seen.add(normalized)
+                blocks.append(text)
+
+    if not blocks and kind in {"assign", "page"}:
+        main = soup.select_one("#region-main, [role='main'], main")
+        if isinstance(main, Tag):
+            text = _node_to_plain_text(main)
+            normalized = _normalize_block(text)
+            if normalized:
+                blocks.append(text)
+
+    if not blocks:
+        return ""
+
+    header = [
+        clean_text(title) or "Aktivität",
+        f"Typ: {kind}",
+        f"Quelle: {page_url}",
+        "",
+    ]
+    return "\n".join(header + blocks).strip() + "\n"
 
 
 def _resource_kind(url: str) -> str | None:
@@ -378,6 +487,60 @@ def _resource_kind(url: str) -> str | None:
     if extension_from_url(lower_url):
         return "file"
     return None
+
+
+def _node_to_plain_text(node: Tag) -> str:
+    """Convert a Moodle content node into readable plain text with links."""
+
+    local_soup = BeautifulSoup(str(node), "lxml")
+    working_node = local_soup.body or local_soup
+    lines: list[str] = []
+
+    for table in working_node.select("table"):
+        for row in table.select("tr"):
+            cells = [clean_text(cell.get_text(" ", strip=True)) for cell in row.select("th, td")]
+            cells = [cell for cell in cells if cell]
+            if cells:
+                lines.append(" | ".join(cells))
+        table.decompose()
+
+    raw_lines = working_node.get_text("\n", strip=True).splitlines()
+    for raw_line in raw_lines:
+        line = clean_text(raw_line)
+        if not line:
+            continue
+        if line.lower() in NOISE_LINES:
+            continue
+        lines.append(line)
+
+    links: list[str] = []
+    seen_links: set[str] = set()
+    for link in working_node.select("a[href]"):
+        href = link.get("href")
+        if not href:
+            continue
+        href_text = clean_text(link.get_text(" ", strip=True)) or str(href)
+        rendered = f"{href_text}: {href}"
+        if rendered not in seen_links:
+            seen_links.add(rendered)
+            links.append(rendered)
+
+    if links:
+        lines.extend(["", "Links:"])
+        lines.extend(links)
+
+    return "\n".join(lines).strip()
+
+
+def _normalize_block(text: str) -> str:
+    normalized = clean_text(text).lower()
+    if not normalized:
+        return ""
+    if normalized in NOISE_LINES:
+        return ""
+    if len(normalized) < 12:
+        return ""
+    return normalized
 
 
 def _resource_title(tag: Tag, url: str, kind: str) -> str:
