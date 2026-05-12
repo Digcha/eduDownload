@@ -1,0 +1,12 @@
+.venv/
+__pycache__/
+*.pyc
+.env
+.env.*
+logs/
+Eduvidual_Downloads/
+*.html
+*.har
+.DS_Store
+.idea/
+.vscode/
